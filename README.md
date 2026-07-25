@@ -1,2 +1,280 @@
-# SyphiceWebServer
-The most easy-to-use multiplatform web server
+# Syphice Web Server (SWS)
+
+A lightweight, nginx-like HTTP server built with C++ and the [Drogon](https://github.com/drogonframework/drogon) framework. SWS provides virtual server (virtual host) support, file-system-based routing, per-endpoint configuration, and reverse proxy forwarding — all driven by simple INI configuration files.
+
+## Table of Contents
+
+- [Architecture Overview](#architecture-overview)
+- [Quick Start](#quick-start)
+  - [Prerequisites](#prerequisites)
+  - [Build](#build)
+  - [Run](#run)
+- [Configuration](#configuration)
+  - [Global Configuration (sws.ini)](#global-configuration-swsini)
+  - [Virtual Server Configuration (xxx.ini)](#virtual-server-configuration-xxxini)
+  - [Per-File Endpoint Configuration (.swscf)](#per-file-endpoint-configuration-swscf)
+  - [Proxy Endpoint Configuration (.swstg)](#proxy-endpoint-configuration-swstg)
+- [How Routing Works](#how-routing-works)
+- [Project Structure](#project-structure)
+- [Development](#development)
+  - [Git Branch Strategy](#git-branch-strategy)
+  - [Building from Source](#building-from-source)
+- [License](#license)
+
+---
+
+## Architecture Overview
+
+```
+                    ┌──────────────────────────────────┐
+                    │         Incoming Request          │
+                    └────────────────┬─────────────────┘
+                                     │
+                                     ▼
+                    ┌──────────────────────────────────┐
+                    │    Match Host header against     │
+                    │    virtual server configs         │
+                    └────────────────┬─────────────────┘
+                                     │
+                          ┌──────────┴──────────┐
+                          │  Virtual Server      │
+                          │  domain → root dir   │
+                          └──────────┬──────────┘
+                                     │
+                          ┌──────────┴──────────┐
+                          │  Resolve path to     │
+                          │  filesystem:         │
+                          │  /a/b/c.html →       │
+                          │  <root>/a/b/c.html   │
+                          └──────────┬──────────┘
+                                     │
+                    ┌────────────────┼────────────────┐
+                    │                │                │
+                    ▼                ▼                ▼
+            ┌──────────────┐ ┌──────────────┐ ┌──────────────┐
+            │ .swstg found │ │ File exists  │ │  404 Not     │
+            │  → Proxy to  │ │ → Serve file │ │  Found       │
+            │   backend    │ │ (+ .swscf)   │ │              │
+            └──────────────┘ └──────────────┘ └──────────────┘
+```
+
+**Request processing priority:**
+1. **Proxy (.swstg)** — If `<root>/path.swstg` exists, forward the request to the configured backend.
+2. **Static file** — If the file at `<root>/path` exists, serve it directly. Apply `.swscf` config if present.
+3. **Clean URL** — Try appending `.html` to the path.
+4. **Directory index** — If the path is a directory, look for `index.html` inside it.
+5. **404** — Return a 404 response.
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **C++17** compatible compiler (GCC 8+, Clang 7+, MSVC 2019+)
+- **CMake** 3.16 or higher
+- **Drogon** framework installed ([installation guide](https://github.com/drogonframework/drogon/wiki/ENG-02-Installation))
+- **OpenSSL** (required by Drogon)
+
+On Ubuntu/Debian:
+
+```bash
+sudo apt install build-essential cmake libssl-dev libjsoncpp-dev
+# Install Drogon from source or via vcpkg/conan
+```
+
+### Build
+
+```bash
+# Clone the repository
+git clone https://github.com/your-org/SyphiceWebServer.git
+cd SyphiceWebServer
+git checkout develop
+
+# Configure and build
+mkdir build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release
+make -j$(nproc)
+```
+
+### Run
+
+```bash
+# From the project root directory
+cd ..
+./build/sws
+
+# Or specify a custom config file path
+./build/sws /path/to/custom/sws.ini
+```
+
+Then visit `http://localhost:8080` in your browser (make sure your Host header matches a configured virtual server, or use `curl -H "Host: example.com" http://localhost:8080`).
+
+---
+
+## Configuration
+
+SWS uses a layered INI-based configuration system:
+
+| Level | File | Scope |
+|-------|------|-------|
+| Global | `sws.ini` | Server-wide settings (port, threads, vhosts directory) |
+| Virtual Server | `sites/*.ini` | Per-domain settings (domain, document root) |
+| Per-File Endpoint | `<root>/path.swscf` | Cache headers, content-type overrides for a specific file |
+| Proxy Endpoint | `<root>/path.swstg` | Backend target for reverse-proxying a specific path |
+
+### Global Configuration (sws.ini)
+
+```ini
+[global]
+port = 8080                  ; Listening port (all interfaces)
+threads = 4                  ; Number of worker threads
+vhosts_dir = sites           ; Directory containing virtual server .ini files
+```
+
+### Virtual Server Configuration (xxx.ini)
+
+Place one `.ini` file per virtual server in the `vhosts_dir` directory:
+
+```ini
+[server]
+domain = example.com         ; Domain name (matched against the Host header)
+root = www/example.com       ; Document root for this virtual server
+port = 0                     ; Optional port override (0 = use global port)
+
+[ssl]
+enable = false               ; Enable SSL/TLS for this virtual server
+cert_file =                  ; Path to SSL certificate (PEM)
+key_file =                   ; Path to SSL private key (PEM)
+```
+
+### Per-File Endpoint Configuration (.swscf)
+
+When a file is served, SWS checks for a corresponding `.swscf` file at the same path with the `.swscf` extension appended. For example, for the request path `/12/34/56.html`, the config file would be `<root>/12/34/56.html.swscf`.
+
+```ini
+[cache]
+max_age = 3600               ; Cache-Control max-age in seconds (0 = no header)
+
+[file]
+content_type =               ; Override MIME type (leave empty for auto-detect)
+
+[headers]
+X-Custom-Header = value      ; Arbitrary response headers (key = value)
+X-Served-By = SWS
+```
+
+### Proxy Endpoint Configuration (.swstg)
+
+For paths that should be forwarded to a backend service, create a `.swstg` file. For example, to proxy `/api/upload`, create `<root>/api/upload.swstg`:
+
+```ini
+[proxy]
+target = http://127.0.0.1:3000   ; Backend URL
+timeout = 30                     ; Request timeout in seconds
+```
+
+Requests to `/api/upload` and its sub-paths (e.g., `/api/upload/image`) are forwarded to the target. The original request method, headers, query parameters, and body are preserved.
+
+---
+
+## How Routing Works
+
+Given a virtual server with `root = www/example.com`:
+
+| Request Path | Filesystem Lookup | Result |
+|---|---|---|
+| `/` | `www/example.com/index.html` | Serves `index.html` |
+| `/about.html` | `www/example.com/about.html` | Serves the file (with `.swscf` if present) |
+| `/12/34/56.html` | `www/example.com/12/34/56.html` | Serves the file + applies `56.html.swscf` |
+| `/api/upload` | `www/example.com/api/upload.swstg` exists | Proxies to configured backend |
+| `/blog` | `www/example.com/blog.html` exists | Clean URL → serves `blog.html` |
+| `/docs/` | `www/example.com/docs/index.html` exists | Directory index → serves `index.html` |
+| `/nonexistent` | No file, no proxy config | Returns 404 |
+
+### File System Layout Example
+
+```
+www/example.com/
+├── index.html                          # Home page
+├── about.html                          # Static page
+├── 12/
+│   └── 34/
+│       ├── 56.html                     # Nested static file
+│       └── 56.html.swscf               # Per-file config for 56.html
+└── api/
+    └── upload.swstg                    # Proxy config for /api/upload
+```
+
+---
+
+## Project Structure
+
+```
+SyphiceWebServer/
+├── CMakeLists.txt              # CMake build configuration
+├── LICENSE                     # Project license
+├── README.md                   # This file
+├── sws.ini                     # Global server configuration
+├── src/
+│   ├── Config.h                # Configuration data structures
+│   ├── ConfigManager.h         # Config manager interface
+│   ├── ConfigManager.cpp       # Config loading and lookup
+│   ├── IniParser.h             # Minimal INI file parser (header-only)
+│   └── main.cpp                # Server entry point, request routing, file serving, proxy
+├── sites/
+│   └── example.com.ini         # Example virtual server configuration
+└── www/
+    └── example.com/
+        ├── index.html           # Default home page
+        ├── 12/
+        │   └── 34/
+        │       ├── 56.html      # Nested file example
+        │       └── 56.html.swscf # Per-file config for 56.html
+        └── api/
+            └── upload.swstg     # Proxy config for /api/upload
+```
+
+---
+
+## Development
+
+### Git Branch Strategy
+
+- **`main`** — Stable, production-ready releases.
+- **`develop`** — Active development branch. Feature branches are merged here.
+- **`feature/*`** — Feature branches for new functionality (e.g., `feature/ssl-support`).
+- **`fix/*`** — Bug fix branches.
+- **`release/*`** — Release preparation branches.
+
+**Workflow:**
+
+```bash
+# Start a new feature
+git checkout develop
+git checkout -b feature/my-feature
+
+# ... make changes ...
+
+# Commit and merge back
+git checkout develop
+git merge feature/my-feature
+```
+
+### Building from Source
+
+```bash
+git checkout develop
+mkdir -p build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Debug
+make -j$(nproc)
+
+# Run tests (if available)
+# ctest --output-on-failure
+```
+
+---
+
+## License
+
+This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.

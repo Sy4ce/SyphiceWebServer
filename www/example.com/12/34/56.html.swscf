@@ -1,0 +1,21 @@
+; ============================================================================
+; File Endpoint Configuration for /12/34/56.html
+; ============================================================================
+; This .swscf file provides extra configuration for the endpoint
+; <root>/12/34/56.html. It overrides cache behavior, content type,
+; and adds custom response headers.
+; ============================================================================
+
+[cache]
+; Cache-Control: public, max-age=<value> (in seconds)
+; 0 = no caching headers added
+max_age = 3600
+
+[file]
+; Override the auto-detected MIME content type (leave empty for auto-detect)
+content_type =
+
+[headers]
+; Custom response headers (key = value pairs)
+X-Served-By = SyphiceWebServer
+X-Config-Applied = 56.html.swscf

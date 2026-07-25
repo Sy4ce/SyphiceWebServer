@@ -1,0 +1,19 @@
+; ============================================================================
+; Proxy / Forward Endpoint Configuration for /api/upload
+; ============================================================================
+; This .swstg file configures reverse proxy forwarding for the path
+; /api/upload. All requests to this path (and its sub-paths) are
+; forwarded to the configured target backend.
+;
+; Example:
+;   Client request: POST /api/upload/image
+;   Proxied to:     POST <target>/api/upload/image
+; ============================================================================
+
+[proxy]
+; Backend target URL (scheme + host + optional port)
+; e.g., http://127.0.0.1:3000 or https://backend-service/api
+target = http://127.0.0.1:3000
+
+; Request timeout in seconds
+timeout = 30
