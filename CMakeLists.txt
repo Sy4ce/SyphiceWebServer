@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(SyphiceWebServer VERSION 1.0.0 LANGUAGES CXX)
+project(SyphiceWebServer VERSION 0.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +20,13 @@ set(HEADERS
     src/ConfigManager.h
 )
 
+# Generate version header from template
+configure_file(
+    ${CMAKE_SOURCE_DIR}/src/Version.h.in
+    ${CMAKE_BINARY_DIR}/generated/Version.h
+    @ONLY
+)
+
 # Create executable
 add_executable(sws ${SOURCES} ${HEADERS})
 
@@ -27,7 +34,10 @@ add_executable(sws ${SOURCES} ${HEADERS})
 target_link_libraries(sws PUBLIC Drogon::Drogon)
 
 # Include directories
-target_include_directories(sws PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_include_directories(sws PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_BINARY_DIR}/generated
+)
 
 # Install rules
 install(TARGETS sws RUNTIME DESTINATION bin)

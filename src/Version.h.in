@@ -1,0 +1,7 @@
+#pragma once
+
+/// Project version macros (auto-generated from CMake project() VERSION)
+#define SWS_VERSION_MAJOR @SyphiceWebServer_VERSION_MAJOR@
+#define SWS_VERSION_MINOR @SyphiceWebServer_VERSION_MINOR@
+#define SWS_VERSION_PATCH @SyphiceWebServer_VERSION_PATCH@
+#define SWS_VERSION_STRING "@SyphiceWebServer_VERSION@"

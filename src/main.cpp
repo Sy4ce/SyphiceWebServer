@@ -1,6 +1,7 @@
 #include <drogon/drogon.h>
 #include "ConfigManager.h"
 #include "IniParser.h"
+#include "Version.h"
 
 #include <filesystem>
 #include <fstream>
@@ -48,7 +49,7 @@ int main(int argc, char* argv[]) {
         configPath = argv[1];
     }
 
-    std::cout << "=== Syphice Web Server (SWS) ===" << std::endl;
+    std::cout << "=== Syphice Web Server (SWS) v" << SWS_VERSION_STRING << " ===" << std::endl;
 
     // Load configuration
     ConfigManager configMgr;
