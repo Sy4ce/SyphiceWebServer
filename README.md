@@ -73,25 +73,27 @@ A lightweight, nginx-like HTTP server built with C++ and the [Drogon](https://gi
 
 - **C++17** compatible compiler (GCC 8+, Clang 7+, MSVC 2019+)
 - **CMake** 3.16 or higher
-- **Drogon** framework installed ([installation guide](https://github.com/drogonframework/drogon/wiki/ENG-02-Installation))
-- **OpenSSL** (required by Drogon)
+- **OpenSSL**, **brotli**, and **zlib** development headers (required by Drogon)
+
+> **Drogon is downloaded automatically by CMake** via `FetchContent` — no manual
+> installation needed. If Drogon is already installed on your system, the system
+> copy is used preferentially.
 
 On Ubuntu/Debian:
 
 ```bash
-sudo apt install build-essential cmake libssl-dev libjsoncpp-dev
-# Install Drogon from source or via vcpkg/conan
+sudo apt install build-essential cmake libssl-dev libbrotli-dev zlib1g-dev
 ```
 
 ### Build
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-org/SyphiceWebServer.git
+git clone https://github.com/Sy4ce/SyphiceWebServer.git
 cd SyphiceWebServer
 git checkout develop
 
-# Configure and build
+# Configure and build (Drogon is fetched automatically if not installed)
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j$(nproc)
