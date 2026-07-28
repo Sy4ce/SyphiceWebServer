@@ -58,7 +58,13 @@ configure_file(
 # ---------------------------------------------------------------------------
 add_executable(sws ${SOURCES} ${HEADERS})
 
-target_link_libraries(sws PUBLIC Drogon::Drogon)
+# System-installed Drogon exports the target as Drogon::Drogon;
+# FetchContent builds export it as the bare drogon target.
+if(TARGET Drogon::Drogon)
+    target_link_libraries(sws PUBLIC Drogon::Drogon)
+else()
+    target_link_libraries(sws PUBLIC drogon)
+endif()
 
 target_include_directories(sws PRIVATE
     ${CMAKE_SOURCE_DIR}/src
