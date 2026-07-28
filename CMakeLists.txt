@@ -8,11 +8,33 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # ---------------------------------------------------------------------------
 # Drogon framework dependency
 # ---------------------------------------------------------------------------
-# Try system-installed Drogon first; fall back to FetchContent auto-download.
-find_package(Drogon QUIET)
+# Prefer system-installed Drogon; fall back to FetchContent auto-download.
+#   FORCE_FETCHCONTENT=ON           → always build Drogon from source
+#   FETCHCONTENT_UPDATES_DISCONNECTED=ON → offline mode: skip network download
+option(FORCE_FETCHCONTENT "Always download & build Drogon from source" OFF)
+option(FETCHCONTENT_UPDATES_DISCONNECTED "Skip FetchContent downloads (offline / CI-cache)" OFF)
+if(FETCHCONTENT_UPDATES_DISCONNECTED)
+    set(FETCHCONTENT_UPDATES_DISCONNECTED ON CACHE BOOL "" FORCE)
+endif()
 
-if(NOT Drogon_FOUND)
-    message(STATUS "Drogon not found in system — downloading via FetchContent...")
+set(DROGON_MIN_VERSION 1.9.0)
+
+if(NOT FORCE_FETCHCONTENT)
+    find_package(Drogon ${DROGON_MIN_VERSION} QUIET)
+endif()
+
+if(Drogon_FOUND)
+    message(STATUS "Using system-installed Drogon ${Drogon_VERSION}")
+else()
+    if(FORCE_FETCHCONTENT)
+        message(STATUS "FORCE_FETCHCONTENT is ON — downloading Drogon via FetchContent...")
+    else()
+        message(STATUS
+            "Drogon >= ${DROGON_MIN_VERSION} not found in system "
+            "— downloading via FetchContent..."
+        )
+    endif()
+
     include(FetchContent)
 
     # Disable Drogon sub-projects we don't need to speed up the build
@@ -22,12 +44,23 @@ if(NOT Drogon_FOUND)
     set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 
     FetchContent_Declare(drogon
-        GIT_REPOSITORY https://github.com/drogonframework/drogon.git
-        GIT_TAG        v1.9.11
-        GIT_SHALLOW    TRUE
+        GIT_REPOSITORY  https://github.com/drogonframework/drogon.git
+        GIT_TAG         v1.9.11
+        GIT_SHALLOW     TRUE
+        GIT_PROGRESS    TRUE
     )
     FetchContent_MakeAvailable(drogon)
-    message(STATUS "Drogon v1.9.11 downloaded and built successfully.")
+
+    if(NOT TARGET drogon AND NOT TARGET Drogon::Drogon)
+        message(FATAL_ERROR
+            "Failed to build Drogon from source.\n"
+            "Check the output above for errors, or try:\n"
+            "  - Install Drogon system-wide and reconfigure\n"
+            "  - Set FETCHCONTENT_UPDATES_DISCONNECTED=OFF to force a fresh download"
+        )
+    endif()
+
+    message(STATUS "Drogon v1.9.11 built successfully from source.")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -62,8 +95,15 @@ add_executable(sws ${SOURCES} ${HEADERS})
 # FetchContent builds export it as the bare drogon target.
 if(TARGET Drogon::Drogon)
     target_link_libraries(sws PUBLIC Drogon::Drogon)
-else()
+    message(STATUS "Linking sws against Drogon::Drogon (system package)")
+elseif(TARGET drogon)
     target_link_libraries(sws PUBLIC drogon)
+    message(STATUS "Linking sws against drogon (FetchContent)")
+else()
+    message(FATAL_ERROR
+        "Neither Drogon::Drogon nor drogon CMake target is available.\n"
+        "This should not happen — please report this as a bug."
+    )
 endif()
 
 target_include_directories(sws PRIVATE
