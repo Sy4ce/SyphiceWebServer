@@ -1,6 +1,26 @@
 cmake_minimum_required(VERSION 3.16)
 project(SyphiceWebServer VERSION 0.1.3 LANGUAGES CXX)
 
+# CI may build with an auto-incremented release version without touching the
+# source tree (e.g. -DSWS_VERSION_OVERRIDE=0.1.4).
+if(DEFINED SWS_VERSION_OVERRIDE AND NOT SWS_VERSION_OVERRIDE STREQUAL "")
+    if(NOT SWS_VERSION_OVERRIDE MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
+        message(FATAL_ERROR
+            "SWS_VERSION_OVERRIDE must be MAJOR.MINOR.PATCH, got '${SWS_VERSION_OVERRIDE}'")
+    endif()
+    set(SyphiceWebServer_VERSION "${SWS_VERSION_OVERRIDE}")
+    set(SyphiceWebServer_VERSION_MAJOR "${CMAKE_MATCH_1}")
+    set(SyphiceWebServer_VERSION_MINOR "${CMAKE_MATCH_2}")
+    set(SyphiceWebServer_VERSION_PATCH "${CMAKE_MATCH_3}")
+    message(STATUS "Using version override ${SyphiceWebServer_VERSION}")
+endif()
+
+# Match the MSVC runtime against static vcpkg triplets (x64-windows-static uses /MT).
+option(SWS_STATIC_MSVC_RUNTIME "Use the static MSVC runtime (/MT) for MSVC builds" OFF)
+if(MSVC AND SWS_STATIC_MSVC_RUNTIME)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

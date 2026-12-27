@@ -81,7 +81,8 @@ A lightweight, nginx-like HTTP server built with C++ and the [Drogon](https://gi
 > copy is used preferentially.
 >
 > On Windows, the CI workflow obtains Drogon through vcpkg (`drogon:x64-windows-static`).
-> For local builds, install that port and pass the vcpkg toolchain file to CMake.
+> For local builds, install that port, pass the vcpkg toolchain file to CMake and use
+> `-DSWS_STATIC_MSVC_RUNTIME=ON` so the project matches the static CRT.
 
 On Ubuntu/Debian:
 
@@ -317,17 +318,24 @@ ctest --output-on-failure
 and on pull requests:
 
 1. Builds and tests SWS on `ubuntu-latest` (Drogon from FetchContent) and `windows-latest`
-   (Drogon from vcpkg with the `x64-windows-static` triplet, so the executable needs no extra DLLs).
+   (Drogon from vcpkg with the `x64-windows-static` triplet and static MSVC runtime, so the
+   executable needs no extra DLLs).
 2. Packages each build with `sws.ini`, `sites/`, `www/`, README and LICENSE:
-   - `sws-<version>-linux-x64.tar.gz`
-   - `sws-<version>-windows-x64.zip`
-3. On push to `develop`, publishes a GitHub pre-release tagged `v<version>-dev.<run_number>`.
-4. On push to `main`, publishes a release tagged `v<version>`. The version comes from
-   `project(SyphiceWebServer VERSION ...)` in `CMakeLists.txt`. If that tag already points at a
-   different commit, the workflow fails and asks you to bump the version.
+   - `sws-<package_version>-linux-x64.tar.gz`
+   - `sws-<package_version>-windows-x64.zip`
+3. The next version is computed automatically: start from the base version in
+   `CMakeLists.txt`, then take the highest stable `vX.Y.Z` tag and bump its patch if it is not
+   lower than the base. Each push to `main` therefore increments the patch version; a re-run of
+   an already-released commit keeps its version.
+4. On push to `develop`, publishes a GitHub pre-release tagged `v<next>-dev.<run_number>` with
+   package names `sws-<next>-dev.<run_number>-...`.
+5. On push to `main`, publishes a release tagged `v<next>` with package names
+   `sws-<next>-...`. The computed version is passed via `-DSWS_VERSION_OVERRIDE=...`, so the
+   binary's reported version and artifact names match the tag without editing the source tree.
 
-To release, bump the project version in `CMakeLists.txt` and merge into `main`. Merging into
-`develop` produces pre-releases using the same version plus a `-dev.<run_number>` suffix.
+To set a higher baseline than the automatic patch increments, bump
+`project(SyphiceWebServer VERSION ...)` in `CMakeLists.txt`. Otherwise, merging into `main` and
+pushing is all that is needed; `develop` builds are pre-releases of the next version.
 
 ---
 

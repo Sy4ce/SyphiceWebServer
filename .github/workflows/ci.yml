@@ -16,8 +16,92 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  version:
+    name: Determine version
+    runs-on: ubuntu-latest
+    outputs:
+      build_version: ${{ steps.determine.outputs.build_version }}
+      package_version: ${{ steps.determine.outputs.package_version }}
+      release_tag: ${{ steps.determine.outputs.release_tag }}
+      prerelease: ${{ steps.determine.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine version
+        id: determine
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(sed -n 's/^project(SyphiceWebServer VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ -z "$BASE" ]; then
+            echo "::error::Could not determine base version from CMakeLists.txt"
+            exit 1
+          fi
+
+          # Highest released (non-prerelease) version tag.
+          stable_tags=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+          latest_stable=$(printf '%s\n' "$stable_tags" | sed 's/^v//' | sort -V | tail -n 1)
+          # If this commit was already released (workflow re-run), keep its version.
+          head_stable=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+
+          bump_patch() {
+            local major minor patch
+            IFS=. read -r major minor patch <<< "$1"
+            echo "${major}.${minor}.$((patch + 1))"
+          }
+
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$head_stable" ]; then
+            next_version="${head_stable#v}"
+          elif [ -z "$latest_stable" ]; then
+            next_version="$BASE"
+          elif [ "$(printf '%s\n%s\n' "$BASE" "$latest_stable" | sort -V | tail -n 1)" = "$BASE" ] && [ "$BASE" != "$latest_stable" ]; then
+            # CMakeLists.txt already declares a newer base version.
+            next_version="$BASE"
+          else
+            next_version="$(bump_patch "$latest_stable")"
+          fi
+
+          build_version="$BASE"
+          package_version="$BASE"
+          release_tag=""
+          prerelease="false"
+
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            case "$GITHUB_REF" in
+              refs/heads/develop)
+                build_version="$next_version"
+                release_tag="v${next_version}-dev.${GITHUB_RUN_NUMBER}"
+                package_version="${next_version}-dev.${GITHUB_RUN_NUMBER}"
+                prerelease="true"
+                ;;
+              refs/heads/main)
+                build_version="$next_version"
+                release_tag="v${next_version}"
+                package_version="${next_version}"
+                prerelease="false"
+                ;;
+            esac
+          fi
+
+          echo "Base version: $BASE"
+          echo "Latest stable tag: ${latest_stable:-<none>}"
+          echo "Build version: $build_version"
+          echo "Package version: $package_version"
+          echo "Release tag: ${release_tag:-<none>}"
+
+          {
+            echo "build_version=${build_version}"
+            echo "package_version=${package_version}"
+            echo "release_tag=${release_tag}"
+            echo "prerelease=${prerelease}"
+          } >> "$GITHUB_OUTPUT"
+
   build-linux:
     name: Build (Linux x64)
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -37,9 +121,12 @@ jobs:
             uuid-dev
 
       - name: Configure
+        env:
+          BUILD_VERSION: ${{ needs.version.outputs.build_version }}
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DSWS_VERSION_OVERRIDE="$BUILD_VERSION" \
             -DSWS_BUILD_TESTS=ON
 
       - name: Build
@@ -49,14 +136,11 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
       - name: Package
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.package_version }}
         run: |
           set -euo pipefail
-          VERSION=$(sed -n 's/^project(SyphiceWebServer VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
-          if [ -z "$VERSION" ]; then
-            echo "::error::Could not determine project version from CMakeLists.txt"
-            exit 1
-          fi
-          NAME="sws-${VERSION}-linux-x64"
+          NAME="sws-${PACKAGE_VERSION}-linux-x64"
           mkdir -p "dist/${NAME}"
           cp build/sws "dist/${NAME}/"
           cp sws.ini README.md LICENSE "dist/${NAME}/"
@@ -73,6 +157,7 @@ jobs:
 
   build-windows:
     name: Build (Windows x64)
+    needs: version
     runs-on: windows-latest
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
@@ -112,12 +197,16 @@ jobs:
 
       - name: Configure
         shell: pwsh
+        env:
+          BUILD_VERSION: ${{ needs.version.outputs.build_version }}
         run: |
           $ErrorActionPreference = "Stop"
           cmake -S . -B build -A x64 `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static `
+            -DSWS_VERSION_OVERRIDE="$env:BUILD_VERSION" `
+            -DSWS_STATIC_MSVC_RUNTIME=ON `
             -DSWS_BUILD_TESTS=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -135,13 +224,11 @@ jobs:
 
       - name: Package
         shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.package_version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $cmake = Get-Content CMakeLists.txt -Raw
-          $match = [regex]::Match($cmake, 'project\(SyphiceWebServer VERSION ([0-9][0-9.]*)')
-          if (-not $match.Success) { throw "Could not determine project version from CMakeLists.txt" }
-          $version = $match.Groups[1].Value
-          $name = "sws-$version-windows-x64"
+          $name = "sws-$env:PACKAGE_VERSION-windows-x64"
           $stage = "dist\$name"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "build\Release\sws.exe" "$stage\"
@@ -163,17 +250,14 @@ jobs:
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     needs:
+      - version
       - build-linux
       - build-windows
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -183,11 +267,12 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.version.outputs.release_tag }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           set -euo pipefail
-          VERSION=$(sed -n 's/^project(SyphiceWebServer VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
-          if [ -z "$VERSION" ]; then
-            echo "::error::Could not determine project version from CMakeLists.txt"
+          if [ -z "$RELEASE_TAG" ]; then
+            echo "::error::No release tag was computed for this run"
             exit 1
           fi
 
@@ -195,44 +280,29 @@ jobs:
           mv artifacts/* release-assets/
           ls -l release-assets
 
-          if [ "$GITHUB_REF" = "refs/heads/develop" ]; then
-            TAG="v${VERSION}-dev.${GITHUB_RUN_NUMBER}"
-            TITLE="SWS v${VERSION} development build #${GITHUB_RUN_NUMBER}"
-            NOTES="Automated pre-release built from the develop branch at ${GITHUB_SHA}."
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" release-assets/* --clobber
+          if [ "$PRERELEASE" = "true" ]; then
+            TITLE="SWS ${RELEASE_TAG} (development build)"
+            NOTES="Automated pre-release built from ${GITHUB_REF_NAME} at ${GITHUB_SHA}."
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" release-assets/* --clobber
+              gh release edit "$RELEASE_TAG" --prerelease --title "$TITLE"
             else
-              gh release create "$TAG" release-assets/* \
+              gh release create "$RELEASE_TAG" release-assets/* \
                 --title "$TITLE" \
                 --notes "$NOTES" \
                 --prerelease \
                 --target "$GITHUB_SHA"
             fi
-          elif [ "$GITHUB_REF" = "refs/heads/main" ]; then
-            TAG="v${VERSION}"
-            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-              TAG_SHA=$(git rev-list -n 1 "refs/tags/${TAG}")
-              if [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
-                echo "::error::Tag ${TAG} already exists at ${TAG_SHA}, not at ${GITHUB_SHA}. Bump the project version before releasing from main."
-                exit 1
-              fi
-            fi
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" release-assets/* --clobber
-              gh release edit "$TAG" --prerelease=false --latest
-            elif git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-              gh release create "$TAG" release-assets/* \
-                --title "$TAG" \
-                --generate-notes \
-                --latest
+          else
+            TITLE="SWS ${RELEASE_TAG}"
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" release-assets/* --clobber
+              gh release edit "$RELEASE_TAG" --prerelease=false --latest
             else
-              gh release create "$TAG" release-assets/* \
-                --title "$TAG" \
+              gh release create "$RELEASE_TAG" release-assets/* \
+                --title "$TITLE" \
                 --generate-notes \
                 --latest \
                 --target "$GITHUB_SHA"
             fi
-          else
-            echo "::error::Unsupported ref for release: ${GITHUB_REF}"
-            exit 1
           fi
