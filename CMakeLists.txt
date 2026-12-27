@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(SyphiceWebServer VERSION 0.1.2 LANGUAGES CXX)
+project(SyphiceWebServer VERSION 0.1.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -47,6 +47,7 @@ else()
         GIT_REPOSITORY  https://github.com/drogonframework/drogon.git
         GIT_TAG         v1.9.11
         GIT_SHALLOW     TRUE
+        GIT_SUBMODULES  "trantor"
         GIT_PROGRESS    TRUE
     )
     FetchContent_MakeAvailable(drogon)
@@ -75,6 +76,8 @@ set(HEADERS
     src/IniParser.h
     src/Config.h
     src/ConfigManager.h
+    src/PathUtils.h
+    src/ProxyUtils.h
 )
 
 # ---------------------------------------------------------------------------
@@ -110,6 +113,23 @@ target_include_directories(sws PRIVATE
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_BINARY_DIR}/generated
 )
+
+# ---------------------------------------------------------------------------
+# Unit tests (do not depend on Drogon)
+# ---------------------------------------------------------------------------
+option(SWS_BUILD_TESTS "Build SWS unit tests" ON)
+if(SWS_BUILD_TESTS)
+    enable_testing()
+    add_executable(sws_core_tests
+        tests/test_core.cpp
+        src/ConfigManager.cpp
+        ${HEADERS}
+    )
+    target_include_directories(sws_core_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+    )
+    add_test(NAME sws_core_tests COMMAND sws_core_tests)
+endif()
 
 # ---------------------------------------------------------------------------
 # Install rules

@@ -21,5 +21,8 @@ CMakeUserPresets.json
 # Build output directory
 build/
 
+# CI packaging output
+dist/
+
 # Binary
 sws

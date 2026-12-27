@@ -1,0 +1,238 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-linux:
+    name: Build (Linux x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            libssl-dev \
+            libbrotli-dev \
+            zlib1g-dev \
+            libjsoncpp-dev \
+            uuid-dev
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSWS_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^project(SyphiceWebServer VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not determine project version from CMakeLists.txt"
+            exit 1
+          fi
+          NAME="sws-${VERSION}-linux-x64"
+          mkdir -p "dist/${NAME}"
+          cp build/sws "dist/${NAME}/"
+          cp sws.ini README.md LICENSE "dist/${NAME}/"
+          cp -r sites www "dist/${NAME}/"
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          ls -l dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sws-linux-x64
+          path: dist/sws-*-linux-x64.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build (Windows x64)
+    runs-on: windows-latest
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_COMMIT: "2026.10.16"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache vcpkg
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_ROOT }}
+          key: vcpkg-${{ runner.os }}-x64-windows-static-${{ env.VCPKG_COMMIT }}
+
+      - name: Setup vcpkg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dest = $env:VCPKG_ROOT
+          if (-not (Test-Path "$dest\vcpkg.exe")) {
+            if (Test-Path $dest) {
+              Remove-Item -Recurse -Force $dest
+            }
+            git clone --depth 1 --branch $env:VCPKG_COMMIT https://github.com/microsoft/vcpkg.git $dest
+            & "$dest\bootstrap-vcpkg.bat" -disableMetrics
+            if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap failed" }
+          } else {
+            Write-Host "Using cached vcpkg at $dest"
+          }
+
+      - name: Install Drogon (vcpkg)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & "$env:VCPKG_ROOT\vcpkg.exe" install drogon:x64-windows-static --clean-after-build
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake -S . -B build -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static `
+            -DSWS_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cmake = Get-Content CMakeLists.txt -Raw
+          $match = [regex]::Match($cmake, 'project\(SyphiceWebServer VERSION ([0-9][0-9.]*)')
+          if (-not $match.Success) { throw "Could not determine project version from CMakeLists.txt" }
+          $version = $match.Groups[1].Value
+          $name = "sws-$version-windows-x64"
+          $stage = "dist\$name"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "build\Release\sws.exe" "$stage\"
+          Copy-Item sws.ini, README.md, LICENSE "$stage\"
+          Copy-Item -Recurse sites, www "$stage\"
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\$name.zip" -Force
+          Get-ChildItem dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sws-windows-x64
+          path: dist/sws-*-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: |
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    needs:
+      - build-linux
+      - build-windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^project(SyphiceWebServer VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not determine project version from CMakeLists.txt"
+            exit 1
+          fi
+
+          mkdir -p release-assets
+          mv artifacts/* release-assets/
+          ls -l release-assets
+
+          if [ "$GITHUB_REF" = "refs/heads/develop" ]; then
+            TAG="v${VERSION}-dev.${GITHUB_RUN_NUMBER}"
+            TITLE="SWS v${VERSION} development build #${GITHUB_RUN_NUMBER}"
+            NOTES="Automated pre-release built from the develop branch at ${GITHUB_SHA}."
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" release-assets/* --clobber
+            else
+              gh release create "$TAG" release-assets/* \
+                --title "$TITLE" \
+                --notes "$NOTES" \
+                --prerelease \
+                --target "$GITHUB_SHA"
+            fi
+          elif [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            TAG="v${VERSION}"
+            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              TAG_SHA=$(git rev-list -n 1 "refs/tags/${TAG}")
+              if [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
+                echo "::error::Tag ${TAG} already exists at ${TAG_SHA}, not at ${GITHUB_SHA}. Bump the project version before releasing from main."
+                exit 1
+              fi
+            fi
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" release-assets/* --clobber
+              gh release edit "$TAG" --prerelease=false --latest
+            elif git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              gh release create "$TAG" release-assets/* \
+                --title "$TAG" \
+                --generate-notes \
+                --latest
+            else
+              gh release create "$TAG" release-assets/* \
+                --title "$TAG" \
+                --generate-notes \
+                --latest \
+                --target "$GITHUB_SHA"
+            fi
+          else
+            echo "::error::Unsupported ref for release: ${GITHUB_REF}"
+            exit 1
+          fi
