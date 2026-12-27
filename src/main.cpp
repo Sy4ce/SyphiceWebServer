@@ -285,7 +285,9 @@ static void handleRequest(const ConfigManager& configMgr,
 
     // ---- Priority 1: Check for proxy/forward config (.swstg) ----
     // The deepest .swstg along the request path wins, so a config at
-    // /api/upload applies to /api/upload and every request below it.
+    // /api/upload applies to /api/upload and every request below it. A target
+    // without a path preserves the original path; a target with a path
+    // replaces the matched prefix with it (nginx proxy_pass semantics).
     if (auto route = sws::findProxyRoute(fs::path(vhost->root), resolved.relative)) {
         std::cout << "[Request] Proxy config found: " << route->configPath << std::endl;
         auto proxyCfg = loadProxyConfig(route->configPath);
@@ -308,7 +310,8 @@ static void handleRequest(const ConfigManager& configMgr,
             return;
         }
 
-        const std::string upstreamPath = sws::buildUpstreamPath(*target, route->remainder);
+        const std::string upstreamPath =
+            sws::buildUpstreamPath(*target, resolved.relative, route->remainder);
         proxyRequest(*target, *proxyCfg, upstreamPath, req, std::move(callback));
         return;
     }

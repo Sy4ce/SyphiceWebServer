@@ -14,7 +14,8 @@ namespace fs = std::filesystem;
 /// Parsed upstream target from a .swstg [proxy] target value.
 struct UpstreamTarget {
     std::string origin;   ///< scheme://authority, e.g. "http://127.0.0.1:3000"
-    std::string basePath; ///< Optional base path, "" or "/prefix" (no trailing slash)
+    std::string basePath; ///< Optional base path, "" or "/" or "/prefix" (no trailing slash)
+    bool hasPath = false; ///< Whether the target explicitly included a path
 };
 
 /// A proxy endpoint resolved for a request.
@@ -45,6 +46,9 @@ inline bool isValidTargetPath(const std::string& path) {
     }
     if (path.front() != '/') {
         return false;
+    }
+    if (path == "/") {
+        return true;
     }
     if (path.back() == '/') {
         return false; // normalized by the parser
@@ -116,14 +120,14 @@ inline std::optional<UpstreamTarget> parseUpstreamTarget(const std::string& rawT
     if (pathPart.find_first_of("?#") != std::string::npos) {
         return std::nullopt;
     }
-    while (!pathPart.empty() && pathPart.back() == '/') {
+    while (pathPart.size() > 1 && pathPart.back() == '/') {
         pathPart.pop_back();
     }
     if (!isValidTargetPath(pathPart)) {
         return std::nullopt;
     }
 
-    return UpstreamTarget{scheme + "://" + authority, pathPart};
+    return UpstreamTarget{scheme + "://" + authority, pathPart, !pathPart.empty()};
 }
 
 inline bool isUnreservedPathChar(unsigned char c) {
@@ -210,14 +214,31 @@ inline std::optional<ProxyRoute> findProxyRoute(const fs::path& root,
 /**
  * @brief Build the upstream request path for a proxy route.
  *
- * The matched .swstg prefix is stripped and the remainder is appended to the
- * target base path. The server path "/" is used when neither is present.
+ * Mirrors nginx `proxy_pass` behaviour:
+ * - Target without a path (e.g. "http://backend:3000") forwards the original
+ *   request path unchanged.
+ * - Target with an explicit path (e.g. "http://backend:3000/" or
+ *   "http://backend:3000/v1") replaces the matched .swstg prefix with that
+ *   path, so the remainder is appended to it.
  */
 inline std::string buildUpstreamPath(const UpstreamTarget& target,
+                                     const std::string& requestPath,
                                      const std::string& remainder) {
-    std::string path = target.basePath;
+    if (!target.hasPath) {
+        std::string path = "/";
+        if (!requestPath.empty()) {
+            path += encodePath(requestPath);
+        }
+        return path;
+    }
+
+    std::string path = target.basePath; // "/" or "/prefix"
     if (!remainder.empty()) {
-        path += encodePath(remainder);
+        if (path == "/") {
+            path = encodePath(remainder);
+        } else {
+            path += encodePath(remainder);
+        }
     }
     if (path.empty()) {
         path = "/";

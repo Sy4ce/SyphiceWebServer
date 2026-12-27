@@ -191,21 +191,26 @@ timeout = 30                     ; Request timeout in seconds
 ```
 
 The `.swstg` endpoint covers its own path and every path below it. The deepest matching
-`.swstg` wins. The matched path prefix is stripped and the remaining path is appended to the
-target, including any base path present in the target URL:
+`.swstg` wins. Path rewriting mirrors nginx `proxy_pass`:
 
-| Request | Matched config | Upstream URL |
+- If the target has **no path** (`target = http://127.0.0.1:3000`), the original request path is
+  forwarded unchanged.
+- If the target has an **explicit path** (`target = http://127.0.0.1:3000/` or
+  `target = http://127.0.0.1:3000/v1`), the matched `.swstg` prefix is replaced by that path
+  before forwarding.
+
+| Request | Target | Upstream URL |
 |---|---|---|
-| `/api/upload` | `/api/upload.swstg` | `http://127.0.0.1:3000/` |
-| `/api/upload/image` | `/api/upload.swstg` | `http://127.0.0.1:3000/image` |
-| `/api/upload/image?w=200` | `/api/upload.swstg` | `http://127.0.0.1:3000/image?w=200` |
-| `/api/upload/image` | `/api/upload/image.swstg` (if it exists) | target of the deeper config + remainder |
+| `/api/upload` | `http://127.0.0.1:3000` | `http://127.0.0.1:3000/api/upload` |
+| `/api/upload/image?w=200` | `http://127.0.0.1:3000` | `http://127.0.0.1:3000/api/upload/image?w=200` |
+| `/api/upload` | `http://127.0.0.1:3000/` | `http://127.0.0.1:3000/` |
+| `/api/upload/image` | `http://127.0.0.1:3000/` | `http://127.0.0.1:3000/image` |
+| `/api/upload/image?w=200` | `http://127.0.0.1:3000/v1` | `http://127.0.0.1:3000/v1/image?w=200` |
+| `/api/upload/image` | `/api/upload/image.swstg` (if present) | deepest matching config wins |
 
-With `target = http://127.0.0.1:3000/v1`, the second request goes to
-`http://127.0.0.1:3000/v1/image`. Targets must use `http://` or `https://`; query strings and
-fragments in the target are rejected. The original request method, headers (except hop-by-hop
-headers), raw query string and body are preserved. `.swstg` files themselves are never served
-publicly (they return 404).
+Targets must use `http://` or `https://`; query strings and fragments in the target are rejected.
+The original request method, headers (except hop-by-hop headers), raw query string and body are
+preserved. `.swstg` files themselves are never served publicly (they return 404).
 
 ---
 

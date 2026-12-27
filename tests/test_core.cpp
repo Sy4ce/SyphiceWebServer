@@ -86,20 +86,24 @@ void testProxyTargetParsing() {
     CHECK(target.has_value());
     CHECK(target->origin == "http://127.0.0.1:3000");
     CHECK(target->basePath.empty());
+    CHECK(!target->hasPath);
 
     target = sws::parseUpstreamTarget("https://backend.internal/base/");
     CHECK(target.has_value());
     CHECK(target->origin == "https://backend.internal");
     CHECK(target->basePath == "/base");
+    CHECK(target->hasPath);
 
     target = sws::parseUpstreamTarget("HTTP://Example.com:8080/");
     CHECK(target.has_value());
     CHECK(target->origin == "http://Example.com:8080");
-    CHECK(target->basePath.empty());
+    CHECK(target->basePath == "/");
+    CHECK(target->hasPath);
 
     target = sws::parseUpstreamTarget("http://[::1]:8080");
     CHECK(target.has_value());
     CHECK(target->origin == "http://[::1]:8080");
+    CHECK(!target->hasPath);
 
     CHECK(!sws::parseUpstreamTarget("127.0.0.1:3000").has_value());
     CHECK(!sws::parseUpstreamTarget("ftp://backend").has_value());
@@ -111,17 +115,28 @@ void testProxyTargetParsing() {
     CHECK(!sws::parseUpstreamTarget("http://host/../x").has_value());
     CHECK(!sws::parseUpstreamTarget("http://host/a//b").has_value());
 
-    const sws::UpstreamTarget root{"http://h", ""};
-    CHECK(sws::buildUpstreamPath(root, "") == "/");
-    CHECK(sws::buildUpstreamPath(root, "/image") == "/image");
-    CHECK(sws::buildUpstreamPath(root, "/image x") == "/image%20x");
-    CHECK(sws::buildUpstreamPath(root, "/a?b#c") == "/a%3Fb%23c");
+    // Target without a path preserves the original request path.
+    const sws::UpstreamTarget preserve{"http://h", "", false};
+    CHECK(sws::buildUpstreamPath(preserve, "", "") == "/");
+    CHECK(sws::buildUpstreamPath(preserve, "api/upload", "") == "/api/upload");
+    CHECK(sws::buildUpstreamPath(preserve, "api/upload/image", "/image") ==
+          "/api/upload/image");
+    CHECK(sws::buildUpstreamPath(preserve, "api/upload/image x", "/image x") ==
+          "/api/upload/image%20x");
+    CHECK(sws::buildUpstreamPath(preserve, "api/upload/a?b#c", "/a?b#c") ==
+          "/api/upload/a%3Fb%23c");
 
-    const sws::UpstreamTarget withBase{"http://h", "/v1"};
-    CHECK(sws::buildUpstreamPath(withBase, "") == "/v1");
-    CHECK(sws::buildUpstreamPath(withBase, "/image") == "/v1/image");
-    CHECK(sws::buildUpstreamPath(withBase, "/") == "/v1/");
+    // Target with "/" replaces the matched prefix with "/".
+    const sws::UpstreamTarget replaceRoot{"http://h", "/", true};
+    CHECK(sws::buildUpstreamPath(replaceRoot, "api/upload", "") == "/");
+    CHECK(sws::buildUpstreamPath(replaceRoot, "api/upload/image", "/image") == "/image");
+    CHECK(sws::buildUpstreamPath(replaceRoot, "api/upload/image", "/") == "/");
 
+    // Target with a base path replaces the matched prefix with that path.
+    const sws::UpstreamTarget withBase{"http://h", "/v1", true};
+    CHECK(sws::buildUpstreamPath(withBase, "api/upload", "") == "/v1");
+    CHECK(sws::buildUpstreamPath(withBase, "api/upload/image", "/image") == "/v1/image");
+    CHECK(sws::buildUpstreamPath(withBase, "api/upload/image", "/") == "/v1/");
     CHECK(sws::encodePath("/a b%c") == "/a%20b%25c");
 }
 
