@@ -477,14 +477,23 @@ static void proxyRequest(const sws::UpstreamTarget& target,
         [callback = std::move(callback), origin = target.origin](
             ReqResult result, const HttpResponsePtr& resp) {
             if (result == ReqResult::Ok && resp != nullptr) {
+                // Drogon writes the Content-Type field itself when
+                // contentTypeString_ is set, but the parsed upstream response
+                // also keeps "content-type" in its header map. Capture it, drop
+                // the copies and restore it once to avoid duplicate headers.
+                const std::string contentType = resp->getHeader("content-type");
+
                 // Let Drogon regenerate Content-Length/Date/Server and drop
                 // connection-level headers from the upstream response.
                 static const char* const kRegeneratedOrHopByHop[] = {
-                    "content-length", "transfer-encoding", "connection", "keep-alive",
-                    "proxy-authenticate", "proxy-authorization", "te", "trailer",
-                    "upgrade", "date", "server"};
+                    "content-type", "content-length", "transfer-encoding", "connection",
+                    "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
+                    "trailer", "upgrade", "date", "server"};
                 for (const char* header : kRegeneratedOrHopByHop) {
                     resp->removeHeader(header);
+                }
+                if (!contentType.empty()) {
+                    resp->setContentTypeString(contentType);
                 }
                 callback(resp);
                 return;
