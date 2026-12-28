@@ -1,0 +1,308 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Determine version
+    runs-on: ubuntu-latest
+    outputs:
+      build_version: ${{ steps.determine.outputs.build_version }}
+      package_version: ${{ steps.determine.outputs.package_version }}
+      release_tag: ${{ steps.determine.outputs.release_tag }}
+      prerelease: ${{ steps.determine.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine version
+        id: determine
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(sed -n 's/^project(SyphiceWebServer VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ -z "$BASE" ]; then
+            echo "::error::Could not determine base version from CMakeLists.txt"
+            exit 1
+          fi
+
+          # Highest released (non-prerelease) version tag.
+          stable_tags=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+          latest_stable=$(printf '%s\n' "$stable_tags" | sed 's/^v//' | sort -V | tail -n 1)
+          # If this commit was already released (workflow re-run), keep its version.
+          head_stable=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+
+          bump_patch() {
+            local major minor patch
+            IFS=. read -r major minor patch <<< "$1"
+            echo "${major}.${minor}.$((patch + 1))"
+          }
+
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$head_stable" ]; then
+            next_version="${head_stable#v}"
+          elif [ -z "$latest_stable" ]; then
+            next_version="$BASE"
+          elif [ "$(printf '%s\n%s\n' "$BASE" "$latest_stable" | sort -V | tail -n 1)" = "$BASE" ] && [ "$BASE" != "$latest_stable" ]; then
+            # CMakeLists.txt already declares a newer base version.
+            next_version="$BASE"
+          else
+            next_version="$(bump_patch "$latest_stable")"
+          fi
+
+          build_version="$BASE"
+          package_version="$BASE"
+          release_tag=""
+          prerelease="false"
+
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            case "$GITHUB_REF" in
+              refs/heads/develop)
+                build_version="$next_version"
+                release_tag="v${next_version}-dev.${GITHUB_RUN_NUMBER}"
+                package_version="${next_version}-dev.${GITHUB_RUN_NUMBER}"
+                prerelease="true"
+                ;;
+              refs/heads/main)
+                build_version="$next_version"
+                release_tag="v${next_version}"
+                package_version="${next_version}"
+                prerelease="false"
+                ;;
+            esac
+          fi
+
+          echo "Base version: $BASE"
+          echo "Latest stable tag: ${latest_stable:-<none>}"
+          echo "Build version: $build_version"
+          echo "Package version: $package_version"
+          echo "Release tag: ${release_tag:-<none>}"
+
+          {
+            echo "build_version=${build_version}"
+            echo "package_version=${package_version}"
+            echo "release_tag=${release_tag}"
+            echo "prerelease=${prerelease}"
+          } >> "$GITHUB_OUTPUT"
+
+  build-linux:
+    name: Build (Linux x64)
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            libssl-dev \
+            libbrotli-dev \
+            zlib1g-dev \
+            libjsoncpp-dev \
+            uuid-dev
+
+      - name: Configure
+        env:
+          BUILD_VERSION: ${{ needs.version.outputs.build_version }}
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSWS_VERSION_OVERRIDE="$BUILD_VERSION" \
+            -DSWS_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.package_version }}
+        run: |
+          set -euo pipefail
+          NAME="sws-${PACKAGE_VERSION}-linux-x64"
+          mkdir -p "dist/${NAME}"
+          cp build/sws "dist/${NAME}/"
+          cp sws.ini README.md LICENSE "dist/${NAME}/"
+          cp -r sites www "dist/${NAME}/"
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          ls -l dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sws-linux-x64
+          path: dist/sws-*-linux-x64.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build (Windows x64)
+    needs: version
+    runs-on: windows-latest
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_COMMIT: "2026.10.16"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache vcpkg
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_ROOT }}
+          key: vcpkg-${{ runner.os }}-x64-windows-static-${{ env.VCPKG_COMMIT }}
+
+      - name: Setup vcpkg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dest = $env:VCPKG_ROOT
+          if (-not (Test-Path "$dest\vcpkg.exe")) {
+            if (Test-Path $dest) {
+              Remove-Item -Recurse -Force $dest
+            }
+            git clone --depth 1 --branch $env:VCPKG_COMMIT https://github.com/microsoft/vcpkg.git $dest
+            & "$dest\bootstrap-vcpkg.bat" -disableMetrics
+            if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap failed" }
+          } else {
+            Write-Host "Using cached vcpkg at $dest"
+          }
+
+      - name: Install Drogon (vcpkg)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & "$env:VCPKG_ROOT\vcpkg.exe" install drogon:x64-windows-static --clean-after-build
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
+
+      - name: Configure
+        shell: pwsh
+        env:
+          BUILD_VERSION: ${{ needs.version.outputs.build_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake -S . -B build -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static `
+            -DSWS_VERSION_OVERRIDE="$env:BUILD_VERSION" `
+            -DSWS_STATIC_MSVC_RUNTIME=ON `
+            -DSWS_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.package_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $name = "sws-$env:PACKAGE_VERSION-windows-x64"
+          $stage = "dist\$name"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "build\Release\sws.exe" "$stage\"
+          Copy-Item sws.ini, README.md, LICENSE "$stage\"
+          Copy-Item -Recurse sites, www "$stage\"
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\$name.zip" -Force
+          Get-ChildItem dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sws-windows-x64
+          path: dist/sws-*-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: |
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    needs:
+      - version
+      - build-linux
+      - build-windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.version.outputs.release_tag }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_TAG" ]; then
+            echo "::error::No release tag was computed for this run"
+            exit 1
+          fi
+
+          mkdir -p release-assets
+          mv artifacts/* release-assets/
+          ls -l release-assets
+
+          if [ "$PRERELEASE" = "true" ]; then
+            TITLE="SWS ${RELEASE_TAG} (development build)"
+            NOTES="Automated pre-release built from ${GITHUB_REF_NAME} at ${GITHUB_SHA}."
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" release-assets/* --clobber
+              gh release edit "$RELEASE_TAG" --prerelease --title "$TITLE"
+            else
+              gh release create "$RELEASE_TAG" release-assets/* \
+                --title "$TITLE" \
+                --notes "$NOTES" \
+                --prerelease \
+                --target "$GITHUB_SHA"
+            fi
+          else
+            TITLE="SWS ${RELEASE_TAG}"
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" release-assets/* --clobber
+              gh release edit "$RELEASE_TAG" --prerelease=false --latest
+            else
+              gh release create "$RELEASE_TAG" release-assets/* \
+                --title "$TITLE" \
+                --generate-notes \
+                --latest \
+                --target "$GITHUB_SHA"
+            fi
+          fi

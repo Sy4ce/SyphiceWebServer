@@ -6,6 +6,7 @@
 #include <sstream>
 #include <algorithm>
 #include <cctype>
+#include <stdexcept>
 
 /**
  * @brief A simple INI file parser.
@@ -42,10 +43,10 @@ public:
 
         while (std::getline(file, line)) {
             lineNum++;
-            line = trim(line);
+            line = trim(stripInlineComment(trim(line)));
 
             // Skip empty lines and comments
-            if (line.empty() || line[0] == ';' || line[0] == '#') {
+            if (line.empty()) {
                 continue;
             }
 
@@ -60,7 +61,7 @@ public:
             auto eqPos = line.find('=');
             if (eqPos != std::string::npos) {
                 std::string key = trim(line.substr(0, eqPos));
-                std::string value = trim(line.substr(eqPos + 1));
+                std::string value = unquote(trim(line.substr(eqPos + 1)));
                 if (!key.empty() && !currentSection.empty()) {
                     config[currentSection][key] = value;
                 }
@@ -125,6 +126,41 @@ public:
     }
 
 private:
+    /// Remove a trailing ';' or '#' comment (outside quotes and only at the
+    /// start of the line or after whitespace).
+    static std::string stripInlineComment(const std::string& str) {
+        bool inSingle = false;
+        bool inDouble = false;
+        for (std::size_t i = 0; i < str.size(); ++i) {
+            const char c = str[i];
+            if (c == '\\' && (inSingle || inDouble)) {
+                ++i;
+                continue;
+            }
+            if (c == '\'' && !inDouble) {
+                inSingle = !inSingle;
+            } else if (c == '"' && !inSingle) {
+                inDouble = !inDouble;
+            } else if (!inSingle && !inDouble && (c == ';' || c == '#') &&
+                       (i == 0 || std::isspace(static_cast<unsigned char>(str[i - 1])))) {
+                return str.substr(0, i);
+            }
+        }
+        return str;
+    }
+
+    /// Remove a matching pair of surrounding single or double quotes.
+    static std::string unquote(const std::string& value) {
+        if (value.size() >= 2) {
+            const char first = value.front();
+            const char last = value.back();
+            if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
+                return value.substr(1, value.size() - 2);
+            }
+        }
+        return value;
+    }
+
     /// Trim leading and trailing whitespace
     static std::string trim(const std::string& str) {
         auto start = std::find_if_not(str.begin(), str.end(),

@@ -19,6 +19,7 @@ A lightweight, nginx-like HTTP server built with C++ and the [Drogon](https://gi
 - [Development](#development)
   - [Git Branch Strategy](#git-branch-strategy)
   - [Building from Source](#building-from-source)
+- [Continuous Integration and Releases](#continuous-integration-and-releases)
 - [License](#license)
 
 ---
@@ -78,6 +79,10 @@ A lightweight, nginx-like HTTP server built with C++ and the [Drogon](https://gi
 > **Drogon is downloaded automatically by CMake** via `FetchContent` — no manual
 > installation needed. If Drogon is already installed on your system, the system
 > copy is used preferentially.
+>
+> On Windows, the CI workflow obtains Drogon through vcpkg (`drogon:x64-windows-static`).
+> For local builds, install that port, pass the vcpkg toolchain file to CMake and use
+> `-DSWS_STATIC_MSVC_RUNTIME=ON` so the project matches the static CRT.
 
 On Ubuntu/Debian:
 
@@ -149,10 +154,19 @@ enable = false               ; Enable SSL/TLS for this virtual server
 cert_file =                  ; Path to SSL certificate (PEM)
 key_file =                   ; Path to SSL private key (PEM)
 ```
+**Listener behaviour:**
 
+- `port = 0` uses the global port for HTTP vhosts and defaults to `443` for HTTPS vhosts.
+  Set an explicit `[server] port` to override.
+- `[ssl] enable = true` opens an HTTPS listener with the configured `cert_file` and `key_file`.
+- One certificate per port is supported. Multiple HTTPS vhosts on the same port must use the
+  same certificate; otherwise startup fails with a clear error.
+- Host matching is case-insensitive, ignores the port and ignores a trailing dot. A vhost only
+  answers on its configured port/TLS listener, and unmatched hosts fall back to the first vhost
+  on that listener.
 ### Per-File Endpoint Configuration (.swscf)
 
-When a file is served, SWS checks for a corresponding `.swscf` file at the same path with the `.swscf` extension appended. For example, for the request path `/12/34/56.html`, the config file would be `<root>/12/34/56.html.swscf`.
+When a file is served, SWS checks for a corresponding `.swscf` file at the same path with the `.swscf` extension appended. This applies regardless of how the file was resolved: a direct request, a clean URL (`/blog` → `blog.html`), or a directory index (`/docs/` → `docs/index.html`). For example, for the request path `/12/34/56.html`, the config file would be `<root>/12/34/56.html.swscf`. Endpoint config files themselves are never served publicly (they return 404).
 
 ```ini
 [cache]
@@ -172,11 +186,31 @@ For paths that should be forwarded to a backend service, create a `.swstg` file.
 
 ```ini
 [proxy]
-target = http://127.0.0.1:3000   ; Backend URL
+target = http://127.0.0.1:3000   ; Backend URL (scheme required, optional base path)
 timeout = 30                     ; Request timeout in seconds
 ```
 
-Requests to `/api/upload` and its sub-paths (e.g., `/api/upload/image`) are forwarded to the target. The original request method, headers, query parameters, and body are preserved.
+The `.swstg` endpoint covers its own path and every path below it. The deepest matching
+`.swstg` wins. Path rewriting mirrors nginx `proxy_pass`:
+
+- If the target has **no path** (`target = http://127.0.0.1:3000`), the original request path is
+  forwarded unchanged.
+- If the target has an **explicit path** (`target = http://127.0.0.1:3000/` or
+  `target = http://127.0.0.1:3000/v1`), the matched `.swstg` prefix is replaced by that path
+  before forwarding.
+
+| Request | Target | Upstream URL |
+|---|---|---|
+| `/api/upload` | `http://127.0.0.1:3000` | `http://127.0.0.1:3000/api/upload` |
+| `/api/upload/image?w=200` | `http://127.0.0.1:3000` | `http://127.0.0.1:3000/api/upload/image?w=200` |
+| `/api/upload` | `http://127.0.0.1:3000/` | `http://127.0.0.1:3000/` |
+| `/api/upload/image` | `http://127.0.0.1:3000/` | `http://127.0.0.1:3000/image` |
+| `/api/upload/image?w=200` | `http://127.0.0.1:3000/v1` | `http://127.0.0.1:3000/v1/image?w=200` |
+| `/api/upload/image` | `/api/upload/image.swstg` (if present) | deepest matching config wins |
+
+Targets must use `http://` or `https://`; query strings and fragments in the target are rejected.
+The original request method, headers (except hop-by-hop headers), raw query string and body are
+preserved. `.swstg` files themselves are never served publicly (they return 404).
 
 ---
 
@@ -214,6 +248,7 @@ www/example.com/
 
 ```
 SyphiceWebServer/
+├── .github/workflows/ci.yml    # CI: build + test + package + release
 ├── CMakeLists.txt              # CMake build configuration
 ├── LICENSE                     # Project license
 ├── README.md                   # This file
@@ -223,18 +258,23 @@ SyphiceWebServer/
 │   ├── ConfigManager.h         # Config manager interface
 │   ├── ConfigManager.cpp       # Config loading and lookup
 │   ├── IniParser.h             # Minimal INI file parser (header-only)
-│   └── main.cpp                # Server entry point, request routing, file serving, proxy
+│   ├── PathUtils.h             # Document-root containment / path normalization
+│   ├── ProxyUtils.h            # Proxy target parsing, prefix routing, path encoding
+│   ├── Version.h.in            # Version header template
+│   └── main.cpp                # Entry point, routing, file serving, proxying, listeners
 ├── sites/
 │   └── example.com.ini         # Example virtual server configuration
+├── tests/
+│   └── test_core.cpp           # Unit tests (no Drogon dependency)
 └── www/
     └── example.com/
-        ├── index.html           # Default home page
+        ├── index.html          # Default home page
         ├── 12/
         │   └── 34/
-        │       ├── 56.html      # Nested file example
+        │       ├── 56.html     # Nested file example
         │       └── 56.html.swscf # Per-file config for 56.html
         └── api/
-            └── upload.swstg     # Proxy config for /api/upload
+            └── upload.swstg    # Proxy config for /api/upload
 ```
 
 ---
@@ -271,9 +311,36 @@ mkdir -p build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Debug
 make -j$(nproc)
 
-# Run tests (if available)
-# ctest --output-on-failure
+# Run unit tests (built by default; disable with -DSWS_BUILD_TESTS=OFF)
+ctest --output-on-failure
 ```
+
+---
+
+## Continuous Integration and Releases
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push to `develop` and `main`
+and on pull requests:
+
+1. Builds and tests SWS on `ubuntu-latest` (Drogon from FetchContent) and `windows-latest`
+   (Drogon from vcpkg with the `x64-windows-static` triplet and static MSVC runtime, so the
+   executable needs no extra DLLs).
+2. Packages each build with `sws.ini`, `sites/`, `www/`, README and LICENSE:
+   - `sws-<package_version>-linux-x64.tar.gz`
+   - `sws-<package_version>-windows-x64.zip`
+3. The next version is computed automatically: start from the base version in
+   `CMakeLists.txt`, then take the highest stable `vX.Y.Z` tag and bump its patch if it is not
+   lower than the base. Each push to `main` therefore increments the patch version; a re-run of
+   an already-released commit keeps its version.
+4. On push to `develop`, publishes a GitHub pre-release tagged `v<next>-dev.<run_number>` with
+   package names `sws-<next>-dev.<run_number>-...`.
+5. On push to `main`, publishes a release tagged `v<next>` with package names
+   `sws-<next>-...`. The computed version is passed via `-DSWS_VERSION_OVERRIDE=...`, so the
+   binary's reported version and artifact names match the tag without editing the source tree.
+
+To set a higher baseline than the automatic patch increments, bump
+`project(SyphiceWebServer VERSION ...)` in `CMakeLists.txt`. Otherwise, merging into `main` and
+pushing is all that is needed; `develop` builds are pre-releases of the next version.
 
 ---
 
